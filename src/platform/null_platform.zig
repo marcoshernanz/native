@@ -34,6 +34,7 @@ const max_clipboard_data_bytes = types.max_clipboard_data_bytes;
 const max_credential_service_bytes = types.max_credential_service_bytes;
 const max_credential_account_bytes = types.max_credential_account_bytes;
 const max_credential_secret_bytes = types.max_credential_secret_bytes;
+const max_secure_text_dialog_bytes = types.max_secure_text_dialog_bytes;
 const max_tray_items = types.max_tray_items;
 const max_tray_icon_path_bytes = types.max_tray_icon_path_bytes;
 const max_tray_title_bytes = types.max_tray_title_bytes;
@@ -107,6 +108,7 @@ const SaveDialogOptions = types.SaveDialogOptions;
 const MessageDialogStyle = types.MessageDialogStyle;
 const MessageDialogResult = types.MessageDialogResult;
 const MessageDialogOptions = types.MessageDialogOptions;
+const SecureTextDialogOptions = types.SecureTextDialogOptions;
 const NotificationOptions = types.NotificationOptions;
 const CredentialKey = types.CredentialKey;
 const Credential = types.Credential;
@@ -333,6 +335,10 @@ pub const NullPlatform = struct {
     save_dialog_count: usize = 0,
     message_dialog_count: usize = 0,
     message_dialog_result: MessageDialogResult = .primary,
+    secure_text_dialog_secret: [max_secure_text_dialog_bytes]u8 = undefined,
+    secure_text_dialog_secret_len: usize = 0,
+    secure_text_dialog_accepted: bool = false,
+    secure_text_dialog_count: usize = 0,
     notification_title: [max_notification_title_bytes]u8 = undefined,
     notification_title_len: usize = 0,
     notification_subtitle: [max_notification_subtitle_bytes]u8 = undefined,
@@ -586,6 +592,7 @@ pub const NullPlatform = struct {
                 .show_open_dialog_fn = showOpenDialog,
                 .show_save_dialog_fn = showSaveDialog,
                 .show_message_dialog_fn = showMessageDialog,
+                .show_secure_text_dialog_fn = showSecureTextDialog,
                 .show_notification_fn = showNotification,
                 .set_credential_fn = setCredential,
                 .get_credential_fn = getCredential,
@@ -1105,6 +1112,16 @@ pub const NullPlatform = struct {
         _ = options;
         self.message_dialog_count += 1;
         return self.message_dialog_result;
+    }
+
+    fn showSecureTextDialog(context: ?*anyopaque, options: SecureTextDialogOptions, buffer: []u8) anyerror!?[]const u8 {
+        const self: *NullPlatform = @ptrCast(@alignCast(context.?));
+        _ = options;
+        self.secure_text_dialog_count += 1;
+        if (!self.secure_text_dialog_accepted) return null;
+        if (self.secure_text_dialog_secret_len > buffer.len) return error.NoSpaceLeft;
+        @memcpy(buffer[0..self.secure_text_dialog_secret_len], self.secure_text_dialog_secret[0..self.secure_text_dialog_secret_len]);
+        return buffer[0..self.secure_text_dialog_secret_len];
     }
 
     fn showNotification(context: ?*anyopaque, options: NotificationOptions) anyerror!void {
@@ -2035,6 +2052,27 @@ pub const NullPlatform = struct {
 
     pub fn clipboardWriteCount(self: *const NullPlatform) usize {
         return self.clipboard_write_count;
+    }
+
+    /// Configure the next secure-dialog result without publishing the value
+    /// through a snapshot or recorder. `null` models cancellation; a non-null
+    /// value models an accepted native secure field.
+    pub fn setSecureTextDialogResponse(self: *NullPlatform, response: ?[]const u8) !void {
+        if (response) |secret| {
+            if (secret.len > max_secure_text_dialog_bytes) return error.DialogFieldTooLarge;
+            @memset(&self.secure_text_dialog_secret, 0);
+            @memcpy(self.secure_text_dialog_secret[0..secret.len], secret);
+            self.secure_text_dialog_secret_len = secret.len;
+            self.secure_text_dialog_accepted = true;
+            return;
+        }
+        @memset(&self.secure_text_dialog_secret, 0);
+        self.secure_text_dialog_secret_len = 0;
+        self.secure_text_dialog_accepted = false;
+    }
+
+    pub fn secureTextDialogCount(self: *const NullPlatform) usize {
+        return self.secure_text_dialog_count;
     }
 
     pub fn lastCredentialService(self: *const NullPlatform) []const u8 {

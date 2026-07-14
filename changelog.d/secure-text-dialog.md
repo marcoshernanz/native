@@ -1,0 +1,1 @@
+feature: **Secure text dialogs**: macOS apps can collect passwords and API keys in a platform-owned secure field without copying plaintext into app models, bridge messages, session journals, traces, or automation snapshots.

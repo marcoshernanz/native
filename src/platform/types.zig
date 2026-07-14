@@ -211,6 +211,10 @@ pub const max_clipboard_data_bytes: usize = 65536;
 pub const max_credential_service_bytes: usize = 128;
 pub const max_credential_account_bytes: usize = 256;
 pub const max_credential_secret_bytes: usize = 4096;
+/// Maximum secret bytes a secure-text dialog may return. The caller owns the
+/// destination buffer; platform hosts must never retain or publish its value.
+pub const max_secure_text_dialog_bytes: usize = max_credential_secret_bytes;
+pub const max_secure_text_dialog_placeholder_bytes: usize = 512;
 pub const max_tray_items: usize = 32;
 pub const max_tray_icon_path_bytes: usize = 4096;
 pub const max_tray_title_bytes: usize = 64;
@@ -1190,6 +1194,22 @@ pub const MessageDialogOptions = struct {
     tertiary_button: []const u8 = "",
 };
 
+/// A closed, platform-native prompt for one protected text value. The value is
+/// returned only through the caller-owned buffer passed to
+/// `PlatformServices.showSecureTextDialog`; it never rides a platform event,
+/// accessibility snapshot, or dialog-options field.
+pub const SecureTextDialogOptions = struct {
+    title: []const u8 = "",
+    message: []const u8,
+    informative_text: []const u8 = "",
+    placeholder: []const u8,
+    primary_button: []const u8 = "Save",
+    secondary_button: []const u8 = "Cancel",
+    /// `null` follows the host appearance. Apps with an intentionally fixed
+    /// scheme may request matching native panel chrome explicitly.
+    color_scheme: ?ColorScheme = null,
+};
+
 pub const NotificationOptions = struct {
     title: []const u8,
     subtitle: []const u8 = "",
@@ -1988,6 +2008,7 @@ pub const PlatformServices = struct {
     show_open_dialog_fn: ?*const fn (context: ?*anyopaque, options: OpenDialogOptions, buffer: []u8) anyerror!OpenDialogResult = null,
     show_save_dialog_fn: ?*const fn (context: ?*anyopaque, options: SaveDialogOptions, buffer: []u8) anyerror!?[]const u8 = null,
     show_message_dialog_fn: ?*const fn (context: ?*anyopaque, options: MessageDialogOptions) anyerror!MessageDialogResult = null,
+    show_secure_text_dialog_fn: ?*const fn (context: ?*anyopaque, options: SecureTextDialogOptions, buffer: []u8) anyerror!?[]const u8 = null,
     show_notification_fn: ?*const fn (context: ?*anyopaque, options: NotificationOptions) anyerror!void = null,
     set_credential_fn: ?*const fn (context: ?*anyopaque, credential: Credential) anyerror!void = null,
     get_credential_fn: ?*const fn (context: ?*anyopaque, key: CredentialKey, buffer: []u8) anyerror![]const u8 = null,
@@ -2358,6 +2379,15 @@ pub const PlatformServices = struct {
         return msg_fn(self.context, options);
     }
 
+    pub fn showSecureTextDialog(self: PlatformServices, options: SecureTextDialogOptions, buffer: []u8) anyerror!?[]const u8 {
+        try validateSecureTextDialogOptions(options, buffer);
+        const show_fn = self.show_secure_text_dialog_fn orelse return error.UnsupportedService;
+        const result = try show_fn(self.context, options, buffer) orelse return null;
+        if (result.len > buffer.len or result.len > max_secure_text_dialog_bytes) return error.NoSpaceLeft;
+        if (!sliceIsWithin(result, buffer)) return error.InvalidDialogOptions;
+        return result;
+    }
+
     pub fn showNotification(self: PlatformServices, options: NotificationOptions) anyerror!void {
         const notify_fn = self.show_notification_fn orelse return error.UnsupportedService;
         return notify_fn(self.context, options);
@@ -2645,7 +2675,7 @@ fn defaultSupportsFeature(services: PlatformServices, feature: PlatformFeature) 
         .menus => services.configure_menus_fn != null,
         .tray => services.create_tray_fn != null,
         .shortcuts => services.configure_shortcuts_fn != null,
-        .dialogs => services.show_open_dialog_fn != null or services.show_save_dialog_fn != null or services.show_message_dialog_fn != null,
+        .dialogs => services.show_open_dialog_fn != null or services.show_save_dialog_fn != null or services.show_message_dialog_fn != null or services.show_secure_text_dialog_fn != null,
         .clipboard_text => services.read_clipboard_fn != null and services.write_clipboard_fn != null,
         .clipboard_rich_data => services.read_clipboard_data_fn != null and services.write_clipboard_data_fn != null,
         .open_url => services.open_external_url_fn != null,
@@ -2667,6 +2697,31 @@ fn defaultSupportsFeature(services: PlatformServices, feature: PlatformFeature) 
         // `supports_fn` (like file_drops and gpu_surfaces above).
         .audio_spectrum => false,
     };
+}
+
+fn validateSecureTextDialogOptions(options: SecureTextDialogOptions, buffer: []u8) !void {
+    if (buffer.len == 0) return error.InvalidDialogOptions;
+    if (buffer.len > max_secure_text_dialog_bytes) return error.DialogFieldTooLarge;
+    try validateSecureTextDialogField(options.title, max_dialog_title_bytes, false);
+    try validateSecureTextDialogField(options.message, max_dialog_message_bytes, true);
+    try validateSecureTextDialogField(options.informative_text, max_dialog_message_bytes, false);
+    try validateSecureTextDialogField(options.placeholder, max_secure_text_dialog_placeholder_bytes, true);
+    try validateSecureTextDialogField(options.primary_button, max_dialog_button_bytes, true);
+    try validateSecureTextDialogField(options.secondary_button, max_dialog_button_bytes, true);
+}
+
+fn validateSecureTextDialogField(value: []const u8, max_len: usize, required: bool) !void {
+    if (required and value.len == 0) return error.InvalidDialogOptions;
+    if (value.len > max_len) return error.DialogFieldTooLarge;
+    if (std.mem.indexOfScalar(u8, value, 0) != null) return error.InvalidDialogOptions;
+}
+
+fn sliceIsWithin(inner: []const u8, outer: []u8) bool {
+    const outer_start = @intFromPtr(outer.ptr);
+    const inner_start = @intFromPtr(inner.ptr);
+    const outer_end = std.math.add(usize, outer_start, outer.len) catch return false;
+    const inner_end = std.math.add(usize, inner_start, inner.len) catch return false;
+    return inner_start >= outer_start and inner_end <= outer_end;
 }
 
 fn isPlainTextMime(mime_type: []const u8) bool {
