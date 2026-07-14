@@ -30,6 +30,8 @@ const max_clipboard_data_bytes = types.max_clipboard_data_bytes;
 const max_credential_service_bytes = types.max_credential_service_bytes;
 const max_credential_account_bytes = types.max_credential_account_bytes;
 const max_credential_secret_bytes = types.max_credential_secret_bytes;
+const max_secure_text_dialog_bytes = types.max_secure_text_dialog_bytes;
+const max_secure_text_dialog_placeholder_bytes = types.max_secure_text_dialog_placeholder_bytes;
 const max_tray_items = types.max_tray_items;
 const max_tray_icon_path_bytes = types.max_tray_icon_path_bytes;
 const max_tray_tooltip_bytes = types.max_tray_tooltip_bytes;
@@ -102,6 +104,7 @@ const SaveDialogOptions = types.SaveDialogOptions;
 const MessageDialogStyle = types.MessageDialogStyle;
 const MessageDialogResult = types.MessageDialogResult;
 const MessageDialogOptions = types.MessageDialogOptions;
+const SecureTextDialogOptions = types.SecureTextDialogOptions;
 const NotificationOptions = types.NotificationOptions;
 const CredentialKey = types.CredentialKey;
 const Credential = types.Credential;
@@ -177,6 +180,106 @@ test "null platform records bridge response window routing" {
 
     try std.testing.expectEqual(@as(WindowId, 7), null_platform.lastBridgeResponseWindowId());
     try std.testing.expectEqualStrings("{\"ok\":true}", null_platform.lastBridgeResponse());
+}
+
+test "null secure text dialog preserves cancel accepted-empty and accepted-value states" {
+    var null_platform = NullPlatform.init(.{});
+    const services = null_platform.platform().services;
+    const options = SecureTextDialogOptions{
+        .title = "Credentials",
+        .message = "Enter a protected value",
+        .informative_text = "The value is returned only to the caller-owned buffer.",
+        .placeholder = "Protected value",
+        .color_scheme = .dark,
+    };
+    var buffer: [64]u8 = [_]u8{0xa5} ** 64;
+
+    try std.testing.expect(try services.showSecureTextDialog(options, &buffer) == null);
+    try std.testing.expectEqualSlices(u8, &([_]u8{0xa5} ** 64), &buffer);
+
+    try null_platform.setSecureTextDialogResponse("");
+    const empty = (try services.showSecureTextDialog(options, &buffer)).?;
+    try std.testing.expectEqual(@as(usize, 0), empty.len);
+    try std.testing.expectEqual(@intFromPtr(buffer[0..].ptr), @intFromPtr(empty.ptr));
+
+    try null_platform.setSecureTextDialogResponse("opaque-test-value");
+    const value = (try services.showSecureTextDialog(options, &buffer)).?;
+    try std.testing.expectEqualStrings("opaque-test-value", value);
+    try std.testing.expectEqual(@as(usize, 3), null_platform.secureTextDialogCount());
+}
+
+test "null secure text dialog rejects invalid options before invoking the host" {
+    var null_platform = NullPlatform.init(.{});
+    const services = null_platform.platform().services;
+    const valid = SecureTextDialogOptions{
+        .message = "Enter a protected value",
+        .placeholder = "Protected value",
+    };
+    var buffer: [64]u8 = undefined;
+
+    try std.testing.expectError(error.InvalidDialogOptions, services.showSecureTextDialog(.{
+        .message = "",
+        .placeholder = valid.placeholder,
+    }, &buffer));
+    try std.testing.expectError(error.InvalidDialogOptions, services.showSecureTextDialog(.{
+        .message = valid.message,
+        .placeholder = "Protected\x00value",
+    }, &buffer));
+    try std.testing.expectError(error.InvalidDialogOptions, services.showSecureTextDialog(.{
+        .message = valid.message,
+        .placeholder = valid.placeholder,
+        .primary_button = "",
+    }, &buffer));
+    try std.testing.expectError(error.InvalidDialogOptions, services.showSecureTextDialog(valid, buffer[0..0]));
+
+    var long_placeholder: [max_secure_text_dialog_placeholder_bytes + 1]u8 = undefined;
+    @memset(&long_placeholder, 'x');
+    try std.testing.expectError(error.DialogFieldTooLarge, services.showSecureTextDialog(.{
+        .message = valid.message,
+        .placeholder = &long_placeholder,
+    }, &buffer));
+    var oversized_buffer: [max_secure_text_dialog_bytes + 1]u8 = undefined;
+    try std.testing.expectError(error.DialogFieldTooLarge, services.showSecureTextDialog(valid, &oversized_buffer));
+
+    try std.testing.expectEqual(@as(usize, 0), null_platform.secureTextDialogCount());
+}
+
+test "null secure text dialog overflow is atomic and the exact bound succeeds" {
+    var null_platform = NullPlatform.init(.{});
+    const services = null_platform.platform().services;
+    const options = SecureTextDialogOptions{
+        .message = "Enter a protected value",
+        .placeholder = "Protected value",
+    };
+
+    try null_platform.setSecureTextDialogResponse("value-too-wide");
+    var small: [4]u8 = [_]u8{0x7b} ** 4;
+    try std.testing.expectError(error.NoSpaceLeft, services.showSecureTextDialog(options, &small));
+    try std.testing.expectEqualSlices(u8, &([_]u8{0x7b} ** 4), &small);
+
+    var boundary_value: [max_secure_text_dialog_bytes]u8 = undefined;
+    @memset(&boundary_value, 'q');
+    try null_platform.setSecureTextDialogResponse(&boundary_value);
+    var boundary_output: [max_secure_text_dialog_bytes]u8 = undefined;
+    const result = (try services.showSecureTextDialog(options, &boundary_output)).?;
+    try std.testing.expectEqual(@as(usize, max_secure_text_dialog_bytes), result.len);
+    try std.testing.expectEqualSlices(u8, &boundary_value, result);
+}
+
+test "secure text dialog rejects a host result outside the caller buffer" {
+    const BadHost = struct {
+        const outside = "not-caller-owned";
+
+        fn show(_: ?*anyopaque, _: SecureTextDialogOptions, _: []u8) anyerror!?[]const u8 {
+            return outside;
+        }
+    };
+    const services = PlatformServices{ .show_secure_text_dialog_fn = BadHost.show };
+    var buffer: [64]u8 = undefined;
+    try std.testing.expectError(error.InvalidDialogOptions, services.showSecureTextDialog(.{
+        .message = "Enter a protected value",
+        .placeholder = "Protected value",
+    }, &buffer));
 }
 
 test "null platform records OS actions" {

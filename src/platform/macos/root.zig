@@ -266,6 +266,35 @@ const AppKitMessageDialogOpts = extern struct {
     tertiary_button_len: usize,
 };
 
+const AppKitSecureTextDialogOpts = extern struct {
+    title: [*]const u8,
+    title_len: usize,
+    message: [*]const u8,
+    message_len: usize,
+    informative_text: [*]const u8,
+    informative_text_len: usize,
+    placeholder: [*]const u8,
+    placeholder_len: usize,
+    primary_button: [*]const u8,
+    primary_button_len: usize,
+    secondary_button: [*]const u8,
+    secondary_button_len: usize,
+    color_scheme: c_int,
+};
+
+const AppKitSecureTextDialogStatus = enum(c_int) {
+    cancelled = 0,
+    accepted = 1,
+    empty = 2,
+    overflow = 3,
+    invalid = 4,
+};
+
+const AppKitSecureTextDialogResult = extern struct {
+    status: AppKitSecureTextDialogStatus,
+    bytes_written: usize,
+};
+
 const AppKitWidgetAccessibilityNode = extern struct {
     id: u64,
     role: c_int,
@@ -335,6 +364,7 @@ const AppKitTrayCallback = *const fn (context: ?*anyopaque, item_id: u32) callco
 extern fn native_sdk_appkit_show_open_dialog(host: *AppKitHost, opts: *const AppKitOpenDialogOpts, buffer: [*]u8, buffer_len: usize) AppKitOpenDialogResult;
 extern fn native_sdk_appkit_show_save_dialog(host: *AppKitHost, opts: *const AppKitSaveDialogOpts, buffer: [*]u8, buffer_len: usize) usize;
 extern fn native_sdk_appkit_show_message_dialog(host: *AppKitHost, opts: *const AppKitMessageDialogOpts) c_int;
+extern fn native_sdk_appkit_show_secure_text_dialog(host: *AppKitHost, opts: *const AppKitSecureTextDialogOpts, buffer: [*]u8, buffer_len: usize) AppKitSecureTextDialogResult;
 extern fn native_sdk_appkit_create_tray(host: *AppKitHost, icon_path: [*]const u8, icon_path_len: usize, title: [*]const u8, title_len: usize, tooltip: [*]const u8, tooltip_len: usize) void;
 extern fn native_sdk_appkit_update_tray_menu(host: *AppKitHost, item_ids: [*]const u32, labels: [*]const [*]const u8, label_lens: [*]const usize, separators: [*]const c_int, enabled_flags: [*]const c_int, count: usize) void;
 extern fn native_sdk_appkit_update_tray_title(host: *AppKitHost, title: [*]const u8, title_len: usize) void;
@@ -603,6 +633,7 @@ pub const MacPlatform = struct {
                 .show_open_dialog_fn = showOpenDialog,
                 .show_save_dialog_fn = showSaveDialog,
                 .show_message_dialog_fn = showMessageDialog,
+                .show_secure_text_dialog_fn = showSecureTextDialog,
                 .show_notification_fn = showNotification,
                 .set_credential_fn = setCredential,
                 .get_credential_fn = getCredential,
@@ -1998,6 +2029,75 @@ fn showMessageDialog(context: ?*anyopaque, options: platform_mod.MessageDialogOp
     return @enumFromInt(result);
 }
 
+fn showSecureTextDialog(context: ?*anyopaque, options: platform_mod.SecureTextDialogOptions, buffer: []u8) anyerror!?[]const u8 {
+    const self: *MacPlatform = @ptrCast(@alignCast(context.?));
+    const opts = AppKitSecureTextDialogOpts{
+        .title = options.title.ptr,
+        .title_len = options.title.len,
+        .message = options.message.ptr,
+        .message_len = options.message.len,
+        .informative_text = options.informative_text.ptr,
+        .informative_text_len = options.informative_text.len,
+        .placeholder = options.placeholder.ptr,
+        .placeholder_len = options.placeholder.len,
+        .primary_button = options.primary_button.ptr,
+        .primary_button_len = options.primary_button.len,
+        .secondary_button = options.secondary_button.ptr,
+        .secondary_button_len = options.secondary_button.len,
+        .color_scheme = secureTextDialogColorScheme(options.color_scheme),
+    };
+    const result = native_sdk_appkit_show_secure_text_dialog(self.host, &opts, buffer.ptr, buffer.len);
+    return mapSecureTextDialogResult(result, buffer);
+}
+
+fn secureTextDialogColorScheme(color_scheme: ?platform_mod.ColorScheme) c_int {
+    return if (color_scheme) |value| switch (value) {
+        .light => 0,
+        .dark => 1,
+    } else -1;
+}
+
+fn mapSecureTextDialogResult(result: AppKitSecureTextDialogResult, buffer: []u8) !?[]const u8 {
+    switch (result.status) {
+        .cancelled => {
+            if (result.bytes_written != 0) {
+                std.crypto.secureZero(u8, buffer);
+                return error.InvalidDialogOptions;
+            }
+            std.crypto.secureZero(u8, buffer);
+            return null;
+        },
+        .accepted => {
+            if (result.bytes_written == 0) {
+                std.crypto.secureZero(u8, buffer);
+                return error.InvalidDialogOptions;
+            }
+            if (result.bytes_written > buffer.len) {
+                std.crypto.secureZero(u8, buffer);
+                return error.NoSpaceLeft;
+            }
+            std.crypto.secureZero(u8, buffer[result.bytes_written..]);
+            return buffer[0..result.bytes_written];
+        },
+        .empty => {
+            if (result.bytes_written != 0) {
+                std.crypto.secureZero(u8, buffer);
+                return error.InvalidDialogOptions;
+            }
+            std.crypto.secureZero(u8, buffer);
+            return buffer[0..0];
+        },
+        .overflow => {
+            std.crypto.secureZero(u8, buffer);
+            return error.NoSpaceLeft;
+        },
+        .invalid => {
+            std.crypto.secureZero(u8, buffer);
+            return error.InvalidDialogOptions;
+        },
+    }
+}
+
 const max_tray_items: usize = 32;
 
 fn createTray(context: ?*anyopaque, options: platform_mod.TrayOptions) anyerror!void {
@@ -2061,6 +2161,55 @@ fn flattenFilters(filters: []const platform_mod.FileFilter, buffer: []u8) []cons
 
 test "mac platform module exports type" {
     _ = MacPlatform;
+}
+
+test "mac secure text dialog maps status and color scheme exactly" {
+    try std.testing.expectEqual(@as(c_int, -1), secureTextDialogColorScheme(null));
+    try std.testing.expectEqual(@as(c_int, 0), secureTextDialogColorScheme(.light));
+    try std.testing.expectEqual(@as(c_int, 1), secureTextDialogColorScheme(.dark));
+
+    var accepted = [_]u8{ 'o', 'k', 0xaa, 0xaa };
+    const accepted_value = (try mapSecureTextDialogResult(.{
+        .status = .accepted,
+        .bytes_written = 2,
+    }, &accepted)).?;
+    try std.testing.expectEqualStrings("ok", accepted_value);
+    try std.testing.expectEqualSlices(u8, &.{ 0, 0 }, accepted[2..]);
+
+    var empty = [_]u8{0xaa} ** 4;
+    const empty_value = try mapSecureTextDialogResult(.{
+        .status = .empty,
+        .bytes_written = 0,
+    }, &empty);
+    try std.testing.expect(empty_value != null);
+    try std.testing.expectEqual(@as(usize, 0), empty_value.?.len);
+    try std.testing.expectEqualSlices(u8, &.{ 0, 0, 0, 0 }, &empty);
+
+    var cancelled = [_]u8{0xaa} ** 4;
+    try std.testing.expect((try mapSecureTextDialogResult(.{
+        .status = .cancelled,
+        .bytes_written = 0,
+    }, &cancelled)) == null);
+    try std.testing.expectEqualSlices(u8, &.{ 0, 0, 0, 0 }, &cancelled);
+}
+
+test "mac secure text dialog rejects contradictory and failed host results" {
+    const cases = [_]struct {
+        result: AppKitSecureTextDialogResult,
+        expected: anyerror,
+    }{
+        .{ .result = .{ .status = .accepted, .bytes_written = 0 }, .expected = error.InvalidDialogOptions },
+        .{ .result = .{ .status = .accepted, .bytes_written = 5 }, .expected = error.NoSpaceLeft },
+        .{ .result = .{ .status = .empty, .bytes_written = 1 }, .expected = error.InvalidDialogOptions },
+        .{ .result = .{ .status = .cancelled, .bytes_written = 1 }, .expected = error.InvalidDialogOptions },
+        .{ .result = .{ .status = .overflow, .bytes_written = 5 }, .expected = error.NoSpaceLeft },
+        .{ .result = .{ .status = .invalid, .bytes_written = 0 }, .expected = error.InvalidDialogOptions },
+    };
+    for (cases) |case| {
+        var buffer = [_]u8{0xaa} ** 4;
+        try std.testing.expectError(case.expected, mapSecureTextDialogResult(case.result, &buffer));
+        try std.testing.expectEqualSlices(u8, &.{ 0, 0, 0, 0 }, &buffer);
+    }
 }
 
 test "mac dock icon fallback renders the embedded toolkit default" {

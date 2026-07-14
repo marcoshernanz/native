@@ -77,6 +77,14 @@ static size_t NativeSdkOverflowSize(size_t buffer_len) {
     return buffer_len == SIZE_MAX ? SIZE_MAX : buffer_len + 1;
 }
 
+static void NativeSdkSecureZero(void *value, size_t value_len) {
+    volatile unsigned char *bytes = (volatile unsigned char *)value;
+    while (value_len > 0) {
+        *bytes++ = 0;
+        value_len--;
+    }
+}
+
 // Launch-to-glass lap (NATIVE_SDK_WINDOW_TIMING): REALTIME wall-clock so
 // an external harness can difference stamps against a pre-spawn clock.
 // Same format as the engine's `launch_timing` laps.
@@ -10317,6 +10325,103 @@ int native_sdk_appkit_show_message_dialog(native_sdk_appkit_host_t *host, const 
         if (response == NSAlertSecondButtonReturn) return 1;
         return 2;
     }
+}
+
+native_sdk_appkit_secure_text_dialog_result_t native_sdk_appkit_show_secure_text_dialog(native_sdk_appkit_host_t *host, const native_sdk_appkit_secure_text_dialog_opts_t *opts, char *buffer, size_t buffer_len) {
+    (void)host;
+    native_sdk_appkit_secure_text_dialog_result_t result = {
+        .status = NATIVE_SDK_APPKIT_SECURE_TEXT_DIALOG_INVALID,
+        .bytes_written = 0,
+    };
+    if (!opts) return result;
+
+    @autoreleasepool {
+        NSAlert *alert = [[NSAlert alloc] init];
+        alert.alertStyle = NSAlertStyleInformational;
+
+        NSString *title = opts->title && opts->title_len > 0 ? [[NSString alloc] initWithBytes:opts->title length:opts->title_len encoding:NSUTF8StringEncoding] : @"";
+        NSString *message = opts->message && opts->message_len > 0 ? [[NSString alloc] initWithBytes:opts->message length:opts->message_len encoding:NSUTF8StringEncoding] : @"";
+        NSString *informative = opts->informative_text && opts->informative_text_len > 0 ? [[NSString alloc] initWithBytes:opts->informative_text length:opts->informative_text_len encoding:NSUTF8StringEncoding] : @"";
+        NSString *placeholder = opts->placeholder && opts->placeholder_len > 0 ? [[NSString alloc] initWithBytes:opts->placeholder length:opts->placeholder_len encoding:NSUTF8StringEncoding] : @"";
+        NSString *primary = opts->primary_button && opts->primary_button_len > 0 ? [[NSString alloc] initWithBytes:opts->primary_button length:opts->primary_button_len encoding:NSUTF8StringEncoding] : @"Save";
+        NSString *secondary = opts->secondary_button && opts->secondary_button_len > 0 ? [[NSString alloc] initWithBytes:opts->secondary_button length:opts->secondary_button_len encoding:NSUTF8StringEncoding] : @"Cancel";
+
+        alert.window.title = title.length > 0 ? title : @"";
+        if (title.length > 0) {
+            alert.messageText = title;
+            if (message.length > 0 && informative.length > 0) {
+                alert.informativeText = [NSString stringWithFormat:@"%@\n\n%@", message, informative];
+            } else if (message.length > 0) {
+                alert.informativeText = message;
+            } else if (informative.length > 0) {
+                alert.informativeText = informative;
+            }
+        } else {
+            alert.messageText = message.length > 0 ? message : @"";
+            if (informative.length > 0) alert.informativeText = informative;
+        }
+
+        NSSecureTextField *field = [[NSSecureTextField alloc] initWithFrame:NSMakeRect(0, 0, 360, 24)];
+        field.placeholderString = placeholder;
+        field.stringValue = @"";
+        field.usesSingleLineMode = YES;
+        alert.accessoryView = field;
+
+        if (opts->color_scheme == NATIVE_SDK_APPKIT_COLOR_SCHEME_DARK) {
+            NSAppearance *appearance = [NSAppearance appearanceNamed:NSAppearanceNameDarkAqua];
+            alert.window.appearance = appearance;
+            field.appearance = appearance;
+        } else if (opts->color_scheme == NATIVE_SDK_APPKIT_COLOR_SCHEME_LIGHT) {
+            NSAppearance *appearance = [NSAppearance appearanceNamed:NSAppearanceNameAqua];
+            alert.window.appearance = appearance;
+            field.appearance = appearance;
+        }
+
+        NSButton *saveButton = [alert addButtonWithTitle:primary.length > 0 ? primary : @"Save"];
+        saveButton.keyEquivalent = @"\r";
+        saveButton.keyEquivalentModifierMask = 0;
+        NSButton *cancelButton = [alert addButtonWithTitle:secondary.length > 0 ? secondary : @"Cancel"];
+        cancelButton.keyEquivalent = @"\033";
+        cancelButton.keyEquivalentModifierMask = 0;
+
+        alert.window.initialFirstResponder = field;
+        [alert.window makeFirstResponder:field];
+        NSModalResponse response = [alert runModal];
+        if (response == NSAlertFirstButtonReturn) {
+            NSString *value = field.stringValue ?: @"";
+            NSUInteger required = [value lengthOfBytesUsingEncoding:NSUTF8StringEncoding];
+            if (required == 0) {
+                result.status = NATIVE_SDK_APPKIT_SECURE_TEXT_DIALOG_EMPTY;
+            } else if (!buffer || required > buffer_len) {
+                result.status = NATIVE_SDK_APPKIT_SECURE_TEXT_DIALOG_OVERFLOW;
+                result.bytes_written = required;
+            } else {
+                NSUInteger used = 0;
+                NSRange remaining = NSMakeRange(0, 0);
+                BOOL converted = [value getBytes:buffer
+                                       maxLength:buffer_len
+                                      usedLength:&used
+                                        encoding:NSUTF8StringEncoding
+                                         options:0
+                                           range:NSMakeRange(0, value.length)
+                                  remainingRange:&remaining];
+                if (converted && used == required && remaining.length == 0) {
+                    result.status = NATIVE_SDK_APPKIT_SECURE_TEXT_DIALOG_ACCEPTED;
+                    result.bytes_written = used;
+                }
+            }
+        } else {
+            result.status = NATIVE_SDK_APPKIT_SECURE_TEXT_DIALOG_CANCELLED;
+        }
+
+        NSText *editor = field.currentEditor;
+        if (editor) editor.string = @"";
+        field.stringValue = @"";
+        if (result.status != NATIVE_SDK_APPKIT_SECURE_TEXT_DIALOG_ACCEPTED && buffer && buffer_len > 0) {
+            NativeSdkSecureZero(buffer, buffer_len);
+        }
+    }
+    return result;
 }
 
 void native_sdk_appkit_create_tray(native_sdk_appkit_host_t *host, const char *icon_path, size_t icon_path_len, const char *title, size_t title_len, const char *tooltip, size_t tooltip_len) {

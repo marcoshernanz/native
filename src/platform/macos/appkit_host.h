@@ -540,6 +540,40 @@ typedef struct {
     size_t tertiary_button_len;
 } native_sdk_appkit_message_dialog_opts_t;
 
+/* Synchronous secure-text prompt. `color_scheme` uses
+ * native_sdk_appkit_color_scheme_t; a negative value inherits the current
+ * application appearance. The result keeps cancel, validation failure, and
+ * buffer exhaustion distinct without placing the secret in a sentinel or a
+ * NUL-terminated temporary. */
+typedef struct {
+    const char *title;
+    size_t title_len;
+    const char *message;
+    size_t message_len;
+    const char *informative_text;
+    size_t informative_text_len;
+    const char *placeholder;
+    size_t placeholder_len;
+    const char *primary_button;
+    size_t primary_button_len;
+    const char *secondary_button;
+    size_t secondary_button_len;
+    int color_scheme;
+} native_sdk_appkit_secure_text_dialog_opts_t;
+
+typedef enum {
+    NATIVE_SDK_APPKIT_SECURE_TEXT_DIALOG_CANCELLED = 0,
+    NATIVE_SDK_APPKIT_SECURE_TEXT_DIALOG_ACCEPTED = 1,
+    NATIVE_SDK_APPKIT_SECURE_TEXT_DIALOG_EMPTY = 2,
+    NATIVE_SDK_APPKIT_SECURE_TEXT_DIALOG_OVERFLOW = 3,
+    NATIVE_SDK_APPKIT_SECURE_TEXT_DIALOG_INVALID = 4,
+} native_sdk_appkit_secure_text_dialog_status_t;
+
+typedef struct {
+    int status;
+    size_t bytes_written;
+} native_sdk_appkit_secure_text_dialog_result_t;
+
 typedef void (*native_sdk_appkit_tray_callback_t)(void *context, uint32_t item_id);
 
 /* One native scroll driver's desired state (see PlatformServices
@@ -587,6 +621,7 @@ int native_sdk_appkit_show_context_menu(native_sdk_appkit_host_t *host, uint64_t
 native_sdk_appkit_open_dialog_result_t native_sdk_appkit_show_open_dialog(native_sdk_appkit_host_t *host, const native_sdk_appkit_open_dialog_opts_t *opts, char *buffer, size_t buffer_len);
 size_t native_sdk_appkit_show_save_dialog(native_sdk_appkit_host_t *host, const native_sdk_appkit_save_dialog_opts_t *opts, char *buffer, size_t buffer_len);
 int native_sdk_appkit_show_message_dialog(native_sdk_appkit_host_t *host, const native_sdk_appkit_message_dialog_opts_t *opts);
+native_sdk_appkit_secure_text_dialog_result_t native_sdk_appkit_show_secure_text_dialog(native_sdk_appkit_host_t *host, const native_sdk_appkit_secure_text_dialog_opts_t *opts, char *buffer, size_t buffer_len);
 void native_sdk_appkit_create_tray(native_sdk_appkit_host_t *host, const char *icon_path, size_t icon_path_len, const char *title, size_t title_len, const char *tooltip, size_t tooltip_len);
 void native_sdk_appkit_update_tray_menu(native_sdk_appkit_host_t *host, const uint32_t *item_ids, const char *const *labels, const size_t *label_lens, const int *separators, const int *enabled_flags, size_t count);
 /* Retitle the live status item's button without re-creating it (create

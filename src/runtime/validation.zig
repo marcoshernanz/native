@@ -52,6 +52,17 @@ pub fn validateMessageDialogOptions(options: platform.MessageDialogOptions) !voi
     try validateDialogString(options.tertiary_button, platform.max_dialog_button_bytes, true);
 }
 
+pub fn validateSecureTextDialogOptions(options: platform.SecureTextDialogOptions, buffer: []u8) !void {
+    if (buffer.len == 0) return error.InvalidDialogOptions;
+    if (buffer.len > platform.max_secure_text_dialog_bytes) return error.DialogFieldTooLarge;
+    try validateDialogString(options.title, platform.max_dialog_title_bytes, true);
+    try validateDialogString(options.message, platform.max_dialog_message_bytes, false);
+    try validateDialogString(options.informative_text, platform.max_dialog_message_bytes, true);
+    try validateDialogString(options.placeholder, platform.max_secure_text_dialog_placeholder_bytes, false);
+    try validateDialogString(options.primary_button, platform.max_dialog_button_bytes, false);
+    try validateDialogString(options.secondary_button, platform.max_dialog_button_bytes, false);
+}
+
 fn validateDialogFilters(filters: []const platform.FileFilter) !void {
     var flattened_len: usize = 0;
     for (filters) |filter| {
@@ -203,4 +214,38 @@ pub fn validateViewFrame(frame: geometry.RectF) !void {
 
 pub fn isValidWebViewFrame(frame: geometry.RectF) bool {
     return frame.x >= 0 and frame.y >= 0 and frame.width > 0 and frame.height > 0;
+}
+
+test "secure text dialog validation bounds metadata and destination storage" {
+    var buffer: [platform.max_secure_text_dialog_bytes]u8 = undefined;
+    try validateSecureTextDialogOptions(.{
+        .message = "Enter the API key",
+        .placeholder = "API key",
+    }, &buffer);
+
+    try std.testing.expectError(error.InvalidDialogOptions, validateSecureTextDialogOptions(.{
+        .message = "Enter the API key",
+        .placeholder = "API key",
+    }, buffer[0..0]));
+    var oversized_buffer: [platform.max_secure_text_dialog_bytes + 1]u8 = undefined;
+    try std.testing.expectError(error.DialogFieldTooLarge, validateSecureTextDialogOptions(.{
+        .message = "Enter the API key",
+        .placeholder = "API key",
+    }, &oversized_buffer));
+
+    inline for (.{
+        platform.SecureTextDialogOptions{ .message = "", .placeholder = "API key" },
+        platform.SecureTextDialogOptions{ .message = "Enter the API key", .placeholder = "" },
+        platform.SecureTextDialogOptions{ .message = "Enter the API key", .placeholder = "API key", .primary_button = "" },
+        platform.SecureTextDialogOptions{ .message = "Enter the API key", .placeholder = "API key", .secondary_button = "" },
+        platform.SecureTextDialogOptions{ .message = "Enter\x00the API key", .placeholder = "API key" },
+    }) |options| {
+        try std.testing.expectError(error.InvalidDialogOptions, validateSecureTextDialogOptions(options, &buffer));
+    }
+
+    const oversized_message = [_]u8{'x'} ** (platform.max_dialog_message_bytes + 1);
+    try std.testing.expectError(error.DialogFieldTooLarge, validateSecureTextDialogOptions(.{
+        .message = &oversized_message,
+        .placeholder = "API key",
+    }, &buffer));
 }

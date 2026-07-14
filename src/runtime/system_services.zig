@@ -23,6 +23,7 @@ const validateOpenDialogOptions = validation.validateOpenDialogOptions;
 const validateRecentDocumentPath = validation.validateRecentDocumentPath;
 const validateRevealPath = validation.validateRevealPath;
 const validateSaveDialogOptions = validation.validateSaveDialogOptions;
+const validateSecureTextDialogOptions = validation.validateSecureTextDialogOptions;
 const validateTrayMenuItems = validation.validateTrayMenuItems;
 const validateTrayOptions = validation.validateTrayOptions;
 const validateTrayTitle = validation.validateTrayTitle;
@@ -79,6 +80,28 @@ pub fn RuntimeSystemServices(comptime Runtime: type) type {
         pub fn showMessageDialog(self: *Runtime, options: platform.MessageDialogOptions) anyerror!platform.MessageDialogResult {
             try validateMessageDialogOptions(options);
             return self.options.platform.services.showMessageDialog(options);
+        }
+
+        /// Presents a platform-owned secure text field and returns its bytes
+        /// only in caller-owned storage. This direct native service has no JSON
+        /// bridge, model mirror, session journal, trace, or automation surface.
+        pub fn showSecureTextDialog(self: *Runtime, options: platform.SecureTextDialogOptions, buffer: []u8) anyerror!?[]const u8 {
+            validateSecureTextDialogOptions(options, buffer) catch |err| {
+                std.crypto.secureZero(u8, buffer);
+                return err;
+            };
+            const value = self.options.platform.services.showSecureTextDialog(options, buffer) catch |err| {
+                std.crypto.secureZero(u8, buffer);
+                return err;
+            };
+            if (value) |secret| {
+                const start = @intFromPtr(secret.ptr) - @intFromPtr(buffer.ptr);
+                std.crypto.secureZero(u8, buffer[0..start]);
+                std.crypto.secureZero(u8, buffer[start + secret.len ..]);
+            } else {
+                std.crypto.secureZero(u8, buffer);
+            }
+            return value;
         }
 
         pub fn showNotification(self: *Runtime, options: platform.NotificationOptions) anyerror!void {
@@ -389,4 +412,54 @@ fn copyInto(buffer: []u8, value: []const u8) ![]const u8 {
     if (value.len > buffer.len) return error.NoSpaceLeft;
     @memcpy(buffer[0..value.len], value);
     return buffer[0..value.len];
+}
+
+test "secure text runtime clears caller storage on cancellation and service failure" {
+    const Callbacks = struct {
+        fn cancelled(_: ?*anyopaque, _: platform.SecureTextDialogOptions, buffer: []u8) anyerror!?[]const u8 {
+            @memset(buffer, 0xaa);
+            return null;
+        }
+
+        fn failed(_: ?*anyopaque, _: platform.SecureTextDialogOptions, buffer: []u8) anyerror!?[]const u8 {
+            @memset(buffer, 0xaa);
+            return error.TestSecureTextFailure;
+        }
+
+        fn accepted(_: ?*anyopaque, _: platform.SecureTextDialogOptions, buffer: []u8) anyerror!?[]const u8 {
+            @memset(buffer, 0xaa);
+            buffer[1] = 'o';
+            buffer[2] = 'k';
+            return buffer[1..3];
+        }
+    };
+    const TestRuntime = struct {
+        options: struct {
+            platform: struct {
+                services: platform.PlatformServices,
+            },
+        },
+    };
+    const Services = RuntimeSystemServices(TestRuntime);
+    const options = platform.SecureTextDialogOptions{
+        .message = "Enter the API key",
+        .placeholder = "API key",
+    };
+
+    var runtime = TestRuntime{ .options = .{ .platform = .{ .services = .{
+        .show_secure_text_dialog_fn = Callbacks.cancelled,
+    } } } };
+    var buffer = [_]u8{0x7f} ** 8;
+    try std.testing.expect((try Services.showSecureTextDialog(&runtime, options, &buffer)) == null);
+    try std.testing.expectEqualSlices(u8, &([_]u8{0} ** 8), &buffer);
+
+    runtime.options.platform.services.show_secure_text_dialog_fn = Callbacks.failed;
+    @memset(&buffer, 0x7f);
+    try std.testing.expectError(error.TestSecureTextFailure, Services.showSecureTextDialog(&runtime, options, &buffer));
+    try std.testing.expectEqualSlices(u8, &([_]u8{0} ** 8), &buffer);
+
+    runtime.options.platform.services.show_secure_text_dialog_fn = Callbacks.accepted;
+    const accepted = (try Services.showSecureTextDialog(&runtime, options, &buffer)).?;
+    try std.testing.expectEqualStrings("ok", accepted);
+    try std.testing.expectEqualSlices(u8, &.{ 0, 'o', 'k', 0, 0, 0, 0, 0 }, &buffer);
 }
